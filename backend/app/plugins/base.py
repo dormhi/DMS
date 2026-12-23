@@ -15,8 +15,15 @@ class BaseDownloader(ABC):
         url: str,
         output_dir: str,
         progress_callback: Optional[DownloadProgressCallback] = None,
+        max_height: Optional[int] = None,
+        name_suffix: str = "",
     ) -> Optional[str]:
-        """Downloads the media and returns the path to the downloaded file."""
+        """Downloads the media and returns the path to the downloaded file.
+
+        max_height picks the best quality up to that resolution, or the closest
+        one above it when nothing smaller exists. name_suffix keeps different
+        variants of the same media in separate files.
+        """
         pass
 
 class BaseProcessor(ABC):

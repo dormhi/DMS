@@ -15,7 +15,13 @@ DOWNLOAD_DIR = os.getenv("DOWNLOAD_DIR", "/data/downloads")
 os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 
 @celery_app.task(bind=True)
-def process_media_job(self, job_id: int):
+def process_media_job(
+    self,
+    job_id: int,
+    convert: bool = True,
+    max_height: int | None = None,
+    name_suffix: str = "",
+):
     db = SessionLocal()
     job = db.query(Job).filter(Job.id == job_id).first()
     
@@ -39,6 +45,8 @@ def process_media_job(self, job_id: int):
                 job.original_url,
                 DOWNLOAD_DIR,
                 progress_callback=notifier.download_progress,
+                max_height=max_height,
+                name_suffix=name_suffix,
             )
 
             if not downloaded_file:
@@ -46,17 +54,17 @@ def process_media_job(self, job_id: int):
 
             job.file_path = downloaded_file
 
-        job.state = JobState.PROCESSING
-        db.commit()
-        notifier.update(f"⚙️ İş #{job.id} işleniyor / uyumluluk kontrolü yapılıyor...")
+        # 2. Processing Phase (skipped when the original file was requested)
+        final_file_path = job.file_path
+        if convert:
+            job.state = JobState.PROCESSING
+            db.commit()
+            notifier.update(f"⚙️ İş #{job.id} işleniyor / uyumluluk kontrolü yapılıyor...")
 
-        # 2. Processing Phase
-        downloaded_file = job.file_path
-        from app.plugins.processors.normalize import NormalizeProcessor
-        processor = NormalizeProcessor()
-        final_file_path = processor.process(downloaded_file)
-        
-        job.file_path = final_file_path
+            from app.plugins.processors.normalize import NormalizeProcessor
+            processor = NormalizeProcessor()
+            final_file_path = processor.process(job.file_path)
+            job.file_path = final_file_path
         
         # 3. Uploading Phase (Telegram only for files under 50MB)
         delivery_error = None

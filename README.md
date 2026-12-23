@@ -86,6 +86,7 @@ DMS is highly modular. Adding a new downloader is as simple as creating a short 
 ### 3. Usage
 
 * **Telegram Bot**: Send `/start` to your bot.
+  - Send a plain link — The bot asks what to do: download the original, download + convert (h264/aac), or pick a quality (1080p–360p).
   - `/download <url>` — Download a video from any supported platform.
   - `/jobs` — Check the status of your active jobs.
   - `/help` — Display all available commands.
@@ -197,6 +198,7 @@ Sistem son derece modülerdir. Yeni bir platform indirme desteği eklemek için 
 ### 3. Kullanım
 
 * **Telegram Bot**: Botunuza `/start` yazın.
+  - Düz link gönderin — Bot ne yapılacağını sorar: orijinali indir, indir + dönüştür (h264/aac) veya kalite seç (1080p–360p).
   - `/download <link>` — Desteklenen platformlardan video indirir.
   - `/jobs` — Aktif işlerinizin durumunu gösterir.
   - `/help` — Tüm komutları listeler.

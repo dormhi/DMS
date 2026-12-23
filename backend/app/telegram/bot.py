@@ -5,10 +5,19 @@ import time
 from typing import Dict, List
 from aiogram import Bot, Dispatcher, types, F, BaseMiddleware
 from aiogram.filters import CommandStart, Command
-from aiogram.types import Message
+from aiogram.types import CallbackQuery, Message
 from app.db.session import SessionLocal, init_db
 from app.db.models.job import Job, JobState
 from app.worker.tasks import process_media_job
+from app.telegram.links import (
+    DOWNLOAD_OPTIONS,
+    MAX_LINKS_PER_MESSAGE,
+    build_prompt,
+    extract_urls,
+    main_keyboard,
+    quality_keyboard,
+    url_from_prompt,
+)
 from app.telegram.status import safe_error_summary
 
 init_db()
@@ -61,14 +70,19 @@ class RateLimitMiddleware(BaseMiddleware):
 
 dp.message.middleware(PrivateModeMiddleware())
 dp.message.middleware(RateLimitMiddleware())
+dp.callback_query.middleware(PrivateModeMiddleware())
+
+# Prompts whose choice is already being handled, so a double tap starts one job.
+_handled_prompts: set[tuple[int, int]] = set()
 
 
 @dp.message(CommandStart())
 async def command_start_handler(message: Message) -> None:
     await message.answer(
         "DMS'ye (Dormhi Media Server) hoş geldiniz!\n\n"
+        "Bana doğrudan bir link gönderin, ne yapmak istediğinizi sorayım.\n\n"
         "Komutlar:\n"
-        "/download <url> - Verilen linkten video indirir.\n"
+        "/download <url> - Sormadan indirir ve gerekirse dönüştürür.\n"
         "/jobs - Aktif işlerinizi listeler.\n"
         "/help - Sistem çalışma mantığını gösterir.\n"
         "Veya doğrudan bana bir video göndererek onarım/optimizasyon başlatabilirsiniz."
@@ -81,7 +95,12 @@ async def command_help_handler(message: Message) -> None:
         "🤖 *DMS (Dormhi Media Server) Çalışma Mantığı*\n\n"
         "Ben, cihazınızı yormadan videolarınızı sunucuda indirip, "
         "en iyi ve sorunsuz kaliteye getiren medya asistanınızım.\n\n"
-        "📥 *İndirme (/download <link>)*\n"
+        "🔗 *Doğrudan Link Gönderme*\n"
+        "Linki yapıştırın, ben seçenekleri sorayım:\n"
+        "• İndir: en iyi kalite, dosyaya dokunulmaz.\n"
+        "• İndir + Dönüştür: en iyi kalite, gerekirse h264/aac yapılır.\n"
+        "• Kalite seç: seçilen çözünürlükte indirir, gerekirse dönüştürür.\n\n"
+        "📥 *Sormadan İndirme (/download <link>)*\n"
         "1. Gönderdiğiniz linki analiz eder (Kick, YouTube vb.).\n"
         "2. Arka planda sunucuya indirir.\n"
         "3. İnen videoyu inceler, uyumsuzluk varsa düzeltir.\n\n"
@@ -208,6 +227,72 @@ async def handle_video_upload(message: Message) -> None:
             )
         except Exception:
             logging.exception("Could not update Telegram upload status")
+
+
+@dp.message(F.text | F.caption)
+async def handle_link_message(message: Message) -> None:
+    if (message.text or "").startswith("/"):
+        return
+    for url in extract_urls(message)[:MAX_LINKS_PER_MESSAGE]:
+        await message.reply(build_prompt(url), reply_markup=main_keyboard())
+
+
+@dp.callback_query(F.data.startswith("link:"))
+async def handle_link_choice(callback: CallbackQuery) -> None:
+    prompt = callback.message
+    url = url_from_prompt(getattr(prompt, "text", None))
+    if not url:
+        await callback.answer("Bu mesajın süresi dolmuş, linki tekrar gönderin.", show_alert=True)
+        return
+
+    choice = callback.data.removeprefix("link:")
+    if choice in ("quality", "back"):
+        await callback.answer()
+        keyboard = quality_keyboard() if choice == "quality" else main_keyboard()
+        await prompt.edit_reply_markup(reply_markup=keyboard)
+        return
+
+    if choice != "cancel" and choice not in DOWNLOAD_OPTIONS:
+        await callback.answer("Geçersiz seçenek.")
+        return
+
+    prompt_key = (prompt.chat.id, prompt.message_id)
+    if prompt_key in _handled_prompts:
+        await callback.answer("Bu seçim zaten işleniyor.")
+        return
+    _handled_prompts.add(prompt_key)
+    await callback.answer()
+
+    if choice == "cancel":
+        await prompt.edit_text("❎ İptal edildi.")
+        return
+
+    option = DOWNLOAD_OPTIONS[choice]
+    db = SessionLocal()
+    job = None
+    try:
+        # The prompt itself becomes the job's status message.
+        job = Job(
+            original_url=url,
+            chat_id=str(prompt.chat.id),
+            telegram_status_message_id=prompt.message_id,
+            state=JobState.PENDING,
+        )
+        db.add(job)
+        db.commit()
+        db.refresh(job)
+        await prompt.edit_text(f"⏳ İş #{job.id} kuyruğa alındı.\nSeçim: {option.label}")
+        process_media_job.delay(job.id, **option.task_kwargs)
+    except Exception as e:
+        logging.exception("Could not start job from link prompt")
+        db.rollback()
+        if job is not None and job.id is not None:
+            job.state = JobState.FAILED
+            job.error_message = safe_error_summary(e)
+            db.commit()
+        await prompt.answer(f"Hata oluştu: {safe_error_summary(e)}")
+    finally:
+        db.close()
 
 
 async def main() -> None:

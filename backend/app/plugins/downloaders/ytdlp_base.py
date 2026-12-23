@@ -32,9 +32,19 @@ class YTDLPBaseDownloader(BaseDownloader):
         url: str,
         output_dir: str,
         progress_callback: Optional[DownloadProgressCallback] = None,
+        max_height: Optional[int] = None,
+        name_suffix: str = "",
     ) -> Optional[str]:
         os.makedirs(output_dir, exist_ok=True)
         opts = self.get_ydl_opts(output_dir)
+
+        if max_height:
+            # "res" compares the smaller dimension, so vertical videos work too.
+            opts["format_sort"] = [f"res:{max_height}"]
+        if name_suffix:
+            # Without this yt-dlp would reuse a file saved in another quality.
+            template, extension = os.path.splitext(opts["outtmpl"])
+            opts["outtmpl"] = f"{template}{name_suffix}{extension}"
 
         if progress_callback:
             def report_progress(progress: dict) -> None:
